@@ -1342,7 +1342,7 @@ wheels = [
 
 [[package]]
 name = "pptu"
-version = "2026.11.21"
+version = "2026.12.28"
 source = { editable = "." }
 default-groups = ["cloudflare", "dev"]
 dependencies = [
