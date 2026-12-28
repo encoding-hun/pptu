@@ -228,6 +228,7 @@ class BroadcasTheNet(Uploader):
         *_: Any,
         **__: Any,
     ) -> bool:
+        is_movie = False
         if re.search(r"\.S\d+(E\d+|\.Special)+\.", str(path)):
             print("Detected episode")
             type_ = "Episode"
@@ -237,6 +238,7 @@ class BroadcasTheNet(Uploader):
         else:
             print("Detected movie")
             type_ = "Episode"
+            is_movie = True
 
         release_name = path.stem if path.is_file() else path.name
         release_name = re.sub(
@@ -277,7 +279,12 @@ class BroadcasTheNet(Uploader):
 
         gi = guessit(release_name)
 
-        if gi.get("episode_details") == "Special":
+        if (
+            gi.get("episode_details") == "Special"
+            and gi.get("title")
+            and gi.get("season") is not None
+            and gi.get("episode_title")
+        ):
             artist = gi["title"]
             title = (
                 f"Season {gi['season']} - {re.sub(r'^Special ', '', gi['episode_title'])}"
@@ -295,7 +302,7 @@ class BroadcasTheNet(Uploader):
                 return False
             else:
                 wprint("AutoFill Fail, please enter details manually.")
-                if type_ == "Movie":
+                if is_movie:
                     artist = Prompt.ask("TV Network / Series Title")
                     title = Prompt.ask("Movie Title")
                 else:
@@ -305,7 +312,11 @@ class BroadcasTheNet(Uploader):
             print("AutoFill complete.")
 
         if path.is_dir():
-            file = sorted([*path.glob("*.mkv"), *path.glob("*.mp4")])[0]
+            files = sorted([*path.glob("*.mkv"), *path.glob("*.mp4")])
+            if not files:
+                eprint("No video files found in directory!")
+                return False
+            file = files[0]
         else:
             file = path
 
@@ -315,7 +326,10 @@ class BroadcasTheNet(Uploader):
             .get("track", [])
         )
 
-        audio = next(x for x in info if x["@type"] == "Audio")
+        audio = next((x for x in info if x["@type"] == "Audio"), None)
+        if not audio:
+            eprint("No audio track found.")
+            return False
         lang = audio.get("Language")
         if not lang:
             eprint("Unable to determine audio language.")
@@ -337,9 +351,10 @@ class BroadcasTheNet(Uploader):
         print(f"Detected country as {lang.territory}")
 
         # Strip episode title if name is too long
-        if len(release_name) > 100:
+        episode_title = gi.get("episode_title")
+        if len(release_name) > 100 and isinstance(episode_title, str):
             release_name = release_name.replace(
-                gi.get("episode_title", "").replace(" ", "."), ""
+                episode_title.replace(" ", "."), ""
             ).replace("..", ".")
 
         thumbnails_str = ""
@@ -427,7 +442,7 @@ class BroadcasTheNet(Uploader):
                 "BD50",
                 "Mixed",
             ]
-            media = next(iter([x for x in source if x in release_name] or []), None)
+            media = next((x for x in source if x.lower() in release_name.lower()), None)
         if not media:
             media = "Unknown"
 
@@ -485,18 +500,19 @@ class BroadcasTheNet(Uploader):
         *_: Any,
         **__: Any,
     ) -> bool:
-        r = self.session.post(
-            url="https://backup.landof.tv/upload.php",
-            data=self.data,
-            files={
-                "file_input": (
-                    torrent_path.name,
-                    torrent_path.open("rb"),
-                    "application/x-bittorrent",
-                ),
-            },
-            timeout=60,
-        )
+        with torrent_path.open("rb") as torrent_file:
+            r = self.session.post(
+                url="https://backup.landof.tv/upload.php",
+                data=self.data,
+                files={
+                    "file_input": (
+                        torrent_path.name,
+                        torrent_file,
+                        "application/x-bittorrent",
+                    ),
+                },
+                timeout=60,
+            )
 
         soup = load_html(str(r.text))
         if el := soup.select_one("p[style*='color: red']"):

@@ -140,7 +140,7 @@ class PassThePopcorn(Uploader):
         ).json()
 
         if res["Result"] == "TfaRequired":
-            if args.auto:
+            if args and args.auto:
                 eprint("No TOTP secret specified in config")
                 return False
             tfa_code = Prompt.ask("Enter 2FA code")
@@ -228,24 +228,38 @@ class PassThePopcorn(Uploader):
 
         title = title_data.get("text")
         if not title:
+            if self.auto:
+                eprint("Unable to get movie title from IMDb")
+                return False
             wprint("Unable to get movie title from IMDb")
             title = Prompt.ask("Movie title")
         year = year_data.get("year")
         if not year:
+            if self.auto:
+                eprint("Unable to get movie year from IMDb")
+                return False
             wprint("Unable to get movie year from IMDb")
             year = Prompt.ask("Movie year")
 
         print(f"IMDb: [cyan][bold]{title}[/] [not bold]({year})[/][/]")
 
         self.groupid = None
-        torrent_info = self.session.get(
+        torrent_info_res = self.session.get(
             url="https://passthepopcorn.me/ajax.php",
             params={
                 "action": "torrent_info",
                 "imdb": imdb_url,
                 "fast": "1",
             },
-        ).json()[0]
+        ).json()
+        if (
+            not isinstance(torrent_info_res, list)
+            or not torrent_info_res
+            or not isinstance(torrent_info_res[0], dict)
+        ):
+            eprint("Failed to get torrent info from PassThePopcorn.")
+            return False
+        torrent_info = torrent_info_res[0]
 
         print("Info to ptp:")
         for key, value in torrent_info.items():
@@ -264,7 +278,11 @@ class PassThePopcorn(Uploader):
             self.anti_csrf_token = el.attrs["value"]
 
         if path.is_dir():
-            file = sorted([*path.glob("*.mkv"), *path.glob("*.mp4")])[0]
+            files = sorted([*path.glob("*.mkv"), *path.glob("*.mp4")])
+            if not files:
+                eprint("No video files found in directory!")
+                return False
+            file = files[0]
         else:
             file = path
         mediainfo_obj = MediaInfo.parse(file)
@@ -389,20 +407,21 @@ class PassThePopcorn(Uploader):
         *_: Any,
         **__: Any,
     ) -> bool:
-        r = self.session.post(
-            url="https://passthepopcorn.me/upload.php",
-            params={
-                "groupid": self.groupid,
-            },
-            data=self.data,
-            files={
-                "file_input": (
-                    torrent_path.name,
-                    torrent_path.open("rb"),
-                    "application/x-bittorrent",
-                )
-            },
-        )
+        with torrent_path.open("rb") as torrent_file:
+            r = self.session.post(
+                url="https://passthepopcorn.me/upload.php",
+                params={
+                    "groupid": self.groupid,
+                },
+                data=self.data,
+                files={
+                    "file_input": (
+                        torrent_path.name,
+                        torrent_file,
+                        "application/x-bittorrent",
+                    )
+                },
+            )
         soup = load_html(str(r.text))
         if error := soup.select_one(".alert--error"):
             eprint(escape(error.get_text()))
