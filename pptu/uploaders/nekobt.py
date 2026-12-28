@@ -15,6 +15,7 @@ from langcodes import Language
 from niquests.cookies import RequestsCookieJar
 from pymediainfo import MediaInfo
 from rich import print as rprint
+from rich.markup import escape
 from rich.prompt import Prompt
 from rich.status import Status
 from rich.tree import Tree
@@ -36,6 +37,8 @@ from pptu.utils.torrent import public_torrent_bytes
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from niquests import Response
 
 
 class nekoBT(Uploader):
@@ -129,7 +132,7 @@ class nekoBT(Uploader):
         cloup.option(
             "-vt",
             "--video-type",
-            type=cloup.Choice([str(i) for i in range(16)]),
+            type=cloup.Choice([str(i) for i in range(17)]),
             metavar="ID",
             default=None,
             help="Set video type with ID. (https://wiki.nekobt.to/info/metadata/#video-type)",
@@ -138,7 +141,7 @@ class nekoBT(Uploader):
             "-d",
             "--database",
             type=cloup.Choice(["anilist", "myanimelist", "mal"]),
-            default="myanimelist",
+            default=None,
             help="Select database to fetch anime title (anilist or myanimelist).",
         ),
         cloup.option(
@@ -298,7 +301,7 @@ class nekoBT(Uploader):
 
         self.primary_group: str = args.primary_group
         self.primary_group_members: tuple[str, ...] = tuple(args.primary_group_members)
-        self.secondary_groups: tuple[str, ...] = args.secondary_groups
+        self.secondary_groups: tuple[str, ...] = tuple(args.secondary_groups)
 
         self.ignore_warnings: bool = args.ignore_warnings
         self.hidden: bool = args.hidden
@@ -331,6 +334,16 @@ class nekoBT(Uploader):
 
         return announces
 
+    @staticmethod
+    def _json(resp: Response) -> Any:
+        try:
+            return resp.json()
+        except ValueError:
+            body = " ".join((resp.text or "").split())[:300] or "<empty body>"
+            raise ValueError(
+                f"HTTP {resp.status_code} {resp.reason or ''}, not JSON: {body}"
+            ) from None
+
     @property
     def _auth_cookies(self) -> RequestsCookieJar:
         jar = RequestsCookieJar()
@@ -351,9 +364,12 @@ class nekoBT(Uploader):
                     cookies=self._auth_cookies,
                     timeout=30,
                 )
-                res = resp.json()
+                res = self._json(resp)
             except Exception as e:
-                eprint(f"Failed to get passkey from {self.cli.name}: {e}", fatal=False)
+                eprint(
+                    f"Failed to get passkey from {self.cli.name}: {escape(str(e))}",
+                    fatal=False,
+                )
                 return None
 
             if res.get("error"):
@@ -383,10 +399,15 @@ class nekoBT(Uploader):
         primary_group_members: list[dict[str, str | list[dict[str, str]]]] = []
         secondary_groups: list[dict[str, Any]] = []
 
+        # a pack folder has no extension: its stem would cut "H.264-GRP" to "H"
+        name = path.stem if path.is_file() else path.name
         if path.is_dir():
-            if path.is_dir() and not find(r"(?:S\d+)?E\d+(?:\.)?", path.stem):
+            if not find(r"(?:S\d+)?E\d+(?:\.)?", name):
                 self.batch = True
             files: list[Path] = sorted([*path.glob("*.mkv"), *path.glob("*.mp4")])
+            if not files:
+                eprint("No video files found in directory!")
+                return False
         else:
             files = [path]
 
@@ -427,7 +448,12 @@ class nekoBT(Uploader):
                     }
                 )
 
-        if not self.auto and not self.primary_group_members and not self.anonymous:
+        if (
+            not self.auto
+            and not self.primary_group_members
+            and not self.anonymous
+            and members_from_primary_group
+        ):
             options = []
             for member in members_from_primary_group:
                 options.append(
@@ -438,7 +464,6 @@ class nekoBT(Uploader):
                 selected_indices = select_multiple(
                     options,
                     return_indices=True,
-                    pagination=True,
                     page_size=10,
                     tick_style="grey100",
                     cursor_style="blue",
@@ -502,18 +527,16 @@ class nekoBT(Uploader):
             print("No subtitle detected")
             self.sub_level = -1
 
-        fansub_langs = ""
+        fansub_list: list[str] = []
         if self.fansub_langs_only:
             if "all" in self.fansub_langs_only:
-                fansub_langs = ",".join(subtitles_langs)
+                fansub_list.extend(subtitles_langs)
                 subtitles_langs = []
             else:
-                fansub_langs += ",".join(
-                    [
-                        x
-                        for x in subtitles_langs
-                        if is_close_match(x, self.fansub_langs_only)
-                    ]
+                fansub_list.extend(
+                    x
+                    for x in subtitles_langs
+                    if is_close_match(x, self.fansub_langs_only)
                 )
                 subtitles_langs = [
                     x
@@ -521,11 +544,12 @@ class nekoBT(Uploader):
                     if not is_close_match(x, self.fansub_langs_only)
                 ]
         if self.fansub_langs_too:
-            fansub_langs += ",".join(
-                [x for x in subtitles_langs if is_close_match(x, self.fansub_langs_too)]
+            fansub_list.extend(
+                x for x in subtitles_langs if is_close_match(x, self.fansub_langs_too)
             )
+        fansub_langs = ",".join(dict.fromkeys(fansub_list))
 
-        title, is_movie = extract_name_from_filename(path.stem)
+        title, is_movie = extract_name_from_filename(name)
 
         if is_movie and not self.movie:
             print("Movie detected")
@@ -533,13 +557,13 @@ class nekoBT(Uploader):
 
         if not self.no_plus_info:
             if self.database in {"myanimelist", "mal"}:
-                plus_title, _ = process_mal_info(self.link, path.stem)
+                plus_title, _url = process_mal_info(self.link, name)
                 if not plus_title:
-                    plus_title, _ = process_anilist_info(self.link, path.stem)
+                    plus_title, _url = process_anilist_info(self.link, name)
             else:  # anilist
-                plus_title, _ = process_anilist_info(self.link, path.stem)
+                plus_title, _url = process_anilist_info(self.link, name)
                 if not plus_title:
-                    plus_title, _ = process_mal_info(self.link, path.stem)
+                    plus_title, _url = process_mal_info(self.link, name)
 
             if plus_title:
                 name_plus.append(plus_title)
@@ -571,7 +595,7 @@ class nekoBT(Uploader):
                     self.video_type = vtype
                     break
 
-        self.display_name = self._format_display_name(path.stem, name_plus, group_name)
+        self.display_name = self._format_display_name(name, name_plus, group_name)
 
         self.data = {
             "torrent": base64.b64encode(public_torrent_bytes(torrent_path)).decode(),
@@ -619,9 +643,9 @@ class nekoBT(Uploader):
                 json=self.data,
                 timeout=60,
             )
-            res = resp.json()
+            res = self._json(resp)
         except Exception as e:
-            eprint(f"Failed to upload to {self.cli.name}: {e}", fatal=False)
+            eprint(f"Failed to upload to {self.cli.name}: {escape(str(e))}", fatal=False)
             return False
 
         if warns := res.get("warns", []):
@@ -668,34 +692,50 @@ class nekoBT(Uploader):
     def _get_group_info(
         self, grp_name: str | None = None, grp_id: str | int | None = None
     ) -> Any:
+        if not grp_name and not grp_id:
+            return {}
+
         if grp_name:
             try:
-                res = self.session.get(
-                    "https://nekobt.to/api/v1/groups/search",
-                    params={"order": "asc", "limit": "5", "query": grp_name},
-                    timeout=30,
-                ).json()
+                res = self._json(
+                    self.session.get(
+                        "https://nekobt.to/api/v1/groups/search",
+                        params={"order": "asc", "limit": "5", "query": grp_name},
+                        timeout=30,
+                    )
+                )
             except Exception as e:
-                eprint(f"Failed to search group on {self.cli.name}: {e}", fatal=False)
-                res = {}
+                eprint(
+                    f"Failed to search group on {self.cli.name}: {escape(str(e))}",
+                    fatal=False,
+                )
+                return {}
 
             if res.get("error"):
-                eprint(res.get("message"), exit_code=1)
+                eprint(escape(str(res.get("message") or "Unknown error")), fatal=False)
+                return {}
 
             if group := first_or_else(res.get("data", {}).get("results", []), {}):
                 grp_id = group.get("id")
                 print(f"Detected group: {group.get('display_name')} [{grp_id}]")
 
+        if not grp_id:
+            return {}
+
         try:
-            res = self.session.get(
-                f"https://nekobt.to/api/v1/groups/{grp_id}", timeout=30
-            ).json()
+            res = self._json(
+                self.session.get(f"https://nekobt.to/api/v1/groups/{grp_id}", timeout=30)
+            )
         except Exception as e:
-            eprint(f"Failed to get group info from {self.cli.name}: {e}", fatal=False)
+            eprint(
+                f"Failed to get group info from {self.cli.name}: {escape(str(e))}",
+                fatal=False,
+            )
             return {}
 
         if res.get("error"):
-            eprint(res.get("message"), exit_code=1)
+            eprint(escape(str(res.get("message") or "Unknown error")), fatal=False)
+            return {}
 
         return res.get("data", {})
 
