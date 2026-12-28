@@ -15,6 +15,7 @@ from PIL import Image
 from platformdirs import PlatformDirs
 from pymediainfo import MediaInfo
 from pyrosimple.util.metafile import Metafile
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -156,7 +157,9 @@ class PPTU:
             try:
                 reused = torrent.reuse(base_torrent_path)
             except torf.TorfError as e:
-                wprint(f"Could not reuse {base_torrent_path.name} ({e}), recreating")
+                wprint(
+                    f"Could not reuse {base_torrent_path.name} ({escape(str(e))}), recreating"
+                )
             else:
                 if reused:
                     torrent.write(self.torrent_path)
@@ -290,13 +293,17 @@ class PPTU:
             if self.path.is_file() or self.tracker.all_files:
                 f: Path = self.path
             else:
-                f = sorted(
+                video_files = sorted(
                     [
                         *self.path.glob("*.mkv"),
                         *self.path.glob("*.mp4"),
                         *self.path.glob("*.m2ts"),
                     ]
-                )[0]
+                )
+                if not video_files:
+                    eprint(f"No video files found in [cyan]{self.path}[/].")
+                    return ""
+                f = video_files[0]
 
             mediainfo = MediaInfo.parse(f, output="", full=False)
             mediainfo = mediainfo.replace(str(f), f.name)
@@ -308,6 +315,10 @@ class PPTU:
         return mediainfo_list
 
     def generate_snapshots(self) -> list[Path]:
+        if self.num_snapshots <= 0 and not (
+            self.tracker.all_files and self.path.is_dir()
+        ):
+            return []
         if self.path.is_dir():
             files = sorted(
                 [
@@ -353,9 +364,6 @@ class PPTU:
                     mediainfo_obj = parsed[files[i]]
                     if not mediainfo_obj.video_tracks:
                         eprint("File has no video tracks")
-                        return []
-                    if not mediainfo_obj.audio_tracks:
-                        eprint("File has no audio tracks")
                         return []
                     raw_duration = mediainfo_obj.video_tracks[0].duration
                     if not raw_duration:
@@ -448,11 +456,14 @@ class PPTU:
         if self.tracker.watch_dir:
             watch_dir_path = Path(self.tracker.watch_dir).expanduser()
             try:
+                watch_dir_path.mkdir(parents=True, exist_ok=True)
                 metafile = Metafile.from_file(self.torrent_path)
                 metafile.add_fast_resume(self.path)
                 metafile.save(watch_dir_path / self.torrent_path.name)
             except Exception as e:
-                wprint(f"Failed to save fast-resume torrent to watch directory: {e}")
+                wprint(
+                    f"Failed to save fast-resume torrent to watch directory: {escape(str(e))}"
+                )
 
     def __str__(self) -> str:
         return f"{self.tracker.cli.aliases[0]} ({self.torrent_path})"

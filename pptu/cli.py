@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import click
 import cloup
 from cloup import Context, HelpFormatter, HelpTheme, Style
 from platformdirs import PlatformDirs
@@ -141,6 +142,7 @@ CONTEXT_SETTINGS = Context.settings(
 def main(ctx: cloup.Context, /, **kwargs: Any) -> None:
     args = SimpleNamespace(**kwargs)
     if len(sys.argv) == 1:
+        click.echo(ctx.get_help(), color=ctx.color)
         if getattr(sys, "frozen", False):
             wprint(
                 "\nPlease use PPTU from the command line if you double-clicked "
@@ -176,6 +178,14 @@ def result(ctx: cloup.Context, /, trackers: list[Uploader], **kwargs: Any) -> No
     from pptu.utils.cloudflare import CloudflareBlocked
 
     args = SimpleNamespace(**kwargs)
+    if not trackers:
+        wprint(
+            "No tracker specified (use -h/--help or -lt/--list-trackers to see available trackers)."
+        )
+        return
+    if not args.input:
+        wprint("No input files or directories specified (use -i/--input).")
+        return
     failed_trackers: list[Uploader] = []
 
     for tracker in trackers:
@@ -205,6 +215,8 @@ def result(ctx: cloup.Context, /, trackers: list[Uploader], **kwargs: Any) -> No
                 tracker.cookies_path.unlink(missing_ok=True)
 
             tracker.cookie_jar.save(ignore_discard=True)
+            with contextlib.suppress(OSError):
+                tracker.cookies_path.chmod(0o600)
 
     for tracker in failed_trackers:
         trackers.remove(tracker)
@@ -271,7 +283,7 @@ def result(ctx: cloup.Context, /, trackers: list[Uploader], **kwargs: Any) -> No
                 eprint(escape(str(e)))
                 continue
             except Exception as e:
-                eprint(f"Error processing tracker {tracker.cli.name}: {e}")
+                eprint(f"Error processing tracker {tracker.cli.name}: {escape(str(e))}")
                 continue
 
     if fast_upload:

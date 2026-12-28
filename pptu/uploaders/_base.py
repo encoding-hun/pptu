@@ -60,11 +60,11 @@ class Uploader(ABC):
         proxies = [x for x in as_list(self.config.get(self, "proxy") or []) if x]
         self.proxy: str | None = random.choice(proxies) if proxies else None
 
+        parent_params = ctx.parent.params if ctx.parent and ctx.parent.params else {}
         self.session: niquests.Session
         if self.cloudflare_bypass:
             from pptu.utils.cloudflare import CFSession
 
-            parent_params = ctx.parent.params if ctx.parent and ctx.parent.params else {}
             cli_cf_solver = parent_params.get("cf_solver")
             config_cf_solver = self.config.get(self, "cf_solver") or self.config.get(
                 self, "solver"
@@ -118,13 +118,13 @@ class Uploader(ABC):
                 self.session.proxies.update({"all": self.proxy})
 
         self.data: dict[str, Any] = {}
-        self.auto = bool(ctx.parent and ctx.parent.params.get("auto"))
+        self.auto = bool(parent_params.get("auto"))
         self.telegram = bool(
-            ctx.parent.params.get("telegram") or self.config.get(self, "telegram")
+            parent_params.get("telegram") or self.config.get(self, "telegram")
         )
 
-        no_watch_dir = ctx.parent.params.get("no_watch_dir")
-        watch_dir_path = ctx.parent.params.get("watch_dir_path")
+        no_watch_dir = parent_params.get("no_watch_dir")
+        watch_dir_path = parent_params.get("watch_dir_path")
 
         if no_watch_dir:
             self.watch_dir: str | None = None
