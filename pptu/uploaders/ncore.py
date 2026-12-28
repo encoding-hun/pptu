@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import re
 import unicodedata
 from pathlib import Path
@@ -84,7 +85,7 @@ class nCore(Uploader):
         return None
 
     def login(self, *, args: Any = None) -> bool:
-        if not args.disable_snapshots and self.config.get(self, "snapshots"):
+        if args and not args.disable_snapshots and self.config.get(self, "snapshots"):
             # set snapshots number from config
             self.min_snapshots += self.config.get(
                 self, "snapshot_columns", 2
@@ -124,7 +125,7 @@ class nCore(Uploader):
         r.raise_for_status()
 
         if "login.php" in str(r.url):
-            if args.auto:
+            if args and args.auto:
                 eprint("No TOTP secret specified in config")
                 return False
             tfa_code = Prompt.ask("Enter 2FA code")
@@ -143,7 +144,8 @@ class nCore(Uploader):
 
         r = self.session.get("https://ncore.pro/")
         if "login.php" in str(r.url):
-            eprint("Failed to login.", True)
+            eprint("Failed to login.")
+            return False
 
         return True
 
@@ -173,10 +175,13 @@ class nCore(Uploader):
         )
 
         typ = ""
-        if re.search(r"\.S\d+(E\d+|\.Special)+\.", str(path)) or gi["type"] == "episode":
+        if (
+            re.search(r"\.S\d+(E\d+|\.Special)+\.", str(path))
+            or gi.get("type") == "episode"
+        ):
             typ = "episode"
             type_ = "ser"
-        elif re.search(r"\.S\d+\.", str(path)) or gi["type"] == "season":
+        elif re.search(r"\.S\d+\.", str(path)) or gi.get("type") == "season":
             typ = "season"
             type_ = "ser"
         else:
@@ -221,7 +226,7 @@ class nCore(Uploader):
 
         if not imdb_id:
             if self.auto:
-                eprint("No IMDb ID specified in config")
+                eprint("Unable to determine IMDb ID")
                 return False
             imdb_id = Prompt.ask("Enter IMDb ID: ")
             if not imdb_id:
@@ -239,7 +244,11 @@ class nCore(Uploader):
         ).text
 
         if path.is_dir():
-            file = sorted([*path.glob("*.mkv"), *path.glob("*.mp4")])[0]
+            files = sorted([*path.glob("*.mkv"), *path.glob("*.mp4")])
+            if not files:
+                eprint("No video files found in directory!")
+                return False
+            file = files[0]
         else:
             file = path
 
@@ -248,7 +257,8 @@ class nCore(Uploader):
             if m_info_temp:
                 mediainfo_: dict = orjson.loads(m_info_temp)["media"]["track"]
             else:
-                eprint("MediaInfo parsing failed.", exit_code=1)
+                eprint("MediaInfo parsing failed.")
+                return False
 
         video = first_or_none(x for x in mediainfo_ if x["@type"] == "Video")
         if size := (gi.get("screen_size") or video and video.get("Height")):
@@ -283,9 +293,8 @@ class nCore(Uploader):
             thumbnail_row_width = min(
                 660, self.config.get(self, "snapshot_row_width", 660)
             )
-            thumbnail_width = thumbnail_row_width / self.config.get(
-                self, "snapshot_row", 3
-            )
+            cols = self.config.get(self, "snapshot_columns", 3)
+            thumbnail_width = thumbnail_row_width / cols
             thumbnail_urls = []
             thumbnails = generate_thumbnails(
                 snapshots[0:-3], width=thumbnail_width, file_type="jpg"
@@ -293,11 +302,11 @@ class nCore(Uploader):
             for thumb in uploader.upload(thumbnails):
                 thumbnail_urls.append(thumb)
 
-            for i in range(len(snapshot_urls)):
-                snap = snapshot_urls[i]
-                thumb = thumbnail_urls[i]
+            for i, (snap, thumb) in enumerate(
+                zip(snapshot_urls, thumbnail_urls, strict=False), start=1
+            ):
                 thumbnails_str += f"[url={snap}][img]{thumb}[/img][/url]"
-                if (i + 1) % self.config.get(self, "snapshot_columns", 3) == 0:
+                if i % cols == 0:
                     thumbnails_str += "\n"
             thumbnails_str += "\n[i] (Kattints a képekre a teljes felbontásban való megtekintéshez.)[/i][/center][/spoiler]"
 
@@ -309,19 +318,19 @@ class nCore(Uploader):
             description = f"[quote]{note}[/quote]\n\n{description}"
         if config := self.config.get(self, "description"):
             if config == "mafab" or config is True:
-                mafab: dict[str, str | list[str]] = self._mafab_scraper(imdb_id, gi, urls)
+                mafab: dict[str, Any] = self._mafab_scraper(imdb_id, gi, urls)
                 if (link := mafab.get("link", "")) and (info := mafab.get("info")):
                     description = f"[url={link}]Mafab.hu[/url]: {info}\n\n{description}"
-                    database = link
-                hun_name = mafab.get("name", "")
-                year = mafab.get("year", "")
-            elif config == "port" or config is True and "mafab" not in description:
-                port: dict[str, str | list[str]] = self._port_scraper(imdb_id, gi, urls)
+                    database = str(link)
+                hun_name = str(mafab.get("name", ""))
+                year = str(mafab.get("year", ""))
+            if config == "port" or (config is True and "Mafab.hu" not in description):
+                port: dict[str, Any] = self._port_scraper(imdb_id, gi, urls)
                 if (link := port.get("link")) and (info := port.get("info")):
                     description = f"[url={link}]PORT.hu[/url]: {info}\n\n{description}"
-                    database = link
-                hun_name = port.get("name", "")
-                year = port.get("year", "")
+                    database = str(link)
+                hun_name = str(port.get("name", ""))
+                year = str(port.get("year", ""))
         description = description.strip()
 
         # if name is too long, put it in the description
@@ -379,49 +388,52 @@ class nCore(Uploader):
         if len(snapshots) < 3:
             eprint("At least 3 snapshots are required for nCore.")
             return False
-        files: dict[str, Any] = {
-            "torrent_fajl": (
-                torrent_path.name,
-                torrent_path.open("rb"),
-                "application/x-bittorrent",
-            ),
-            "kep1": (
-                snapshots[-3].name,
-                snapshots[-3].open("rb"),
-                f"image/{snapshots[-3].suffix.lstrip('.')}",
-            ),
-            "kep2": (
-                snapshots[-2].name,
-                snapshots[-2].open("rb"),
-                f"image/{snapshots[-2].suffix.lstrip('.')}",
-            ),
-            "kep3": (
-                snapshots[-1].name,
-                snapshots[-1].open("rb"),
-                f"image/{snapshots[-1].suffix.lstrip('.')}",
-            ),
-        }
-        if self.nfo_file:
-            files["nfo_fajl"] = (
-                self.nfo_file.name,
-                self.nfo_file.open("rb"),
-                "application/octet-stream",
+        with contextlib.ExitStack() as stack:
+            files: dict[str, Any] = {
+                "torrent_fajl": (
+                    torrent_path.name,
+                    stack.enter_context(torrent_path.open("rb")),
+                    "application/x-bittorrent",
+                ),
+                "kep1": (
+                    snapshots[-3].name,
+                    stack.enter_context(snapshots[-3].open("rb")),
+                    f"image/{snapshots[-3].suffix.lstrip('.')}",
+                ),
+                "kep2": (
+                    snapshots[-2].name,
+                    stack.enter_context(snapshots[-2].open("rb")),
+                    f"image/{snapshots[-2].suffix.lstrip('.')}",
+                ),
+                "kep3": (
+                    snapshots[-1].name,
+                    stack.enter_context(snapshots[-1].open("rb")),
+                    f"image/{snapshots[-1].suffix.lstrip('.')}",
+                ),
+            }
+            if self.nfo_file:
+                files["nfo_fajl"] = (
+                    self.nfo_file.name,
+                    stack.enter_context(self.nfo_file.open("rb")),
+                    "application/octet-stream",
+                )
+
+            r = self.session.post(
+                url="https://ncore.pro/upload.php",
+                files=files,
+                data=self.data,
             )
 
-        r = self.session.post(
-            url="https://ncore.pro/upload.php",
-            files=files,
-            data=self.data,
-        )
-
-        if "A feltöltött torrent már létezik" in r.text:
+        res_text = r.text or ""
+        res_url = str(r.url or "")
+        if "A feltöltött torrent már létezik" in res_text:
             wprint("Torrent already exists.")
             return False
-        elif "upload.php" in str(r.url):
+        elif "upload.php" in res_url:
             return False
 
         print(
-            f"nCore link: {r.url.replace('/torrents.php?action=details&id=', '/t/')}",
+            f"nCore link: {res_url.replace('/torrents.php?action=details&id=', '/t/')}",
             True,
         )
 
@@ -462,7 +474,7 @@ class nCore(Uploader):
 
     def _ajax_parser(self, value: str) -> str:
         """Parses the AJAX data for a given value."""
-        m = find(rf'id="{value}" value="(.*)">', self.imdb_ajax_data)
+        m = find(rf'id="{value}" value="(.*)">', self.imdb_ajax_data or "")
 
         return m if m else ""
 
@@ -502,11 +514,11 @@ class nCore(Uploader):
         from_sec: bool = bool(mafab_link)
         data = {}
 
-        if not mafab_link:
+        if not mafab_link and (title := gi.get("title", "")):
             try:
                 mafab_site = self.client.get(
                     url="https://www.mafab.hu/js/autocomplete.php",
-                    params={"v": "20", "term": gi["title"].replace(" ", "+")},
+                    params={"v": "20", "term": title.replace(" ", "+")},
                     headers={
                         "X-Requested-With": "XMLHttpRequest",
                     },
@@ -551,11 +563,11 @@ class nCore(Uploader):
         from_sec: bool = bool(port_link)
         data = {}
 
-        if not port_link:
+        if not port_link and (title := gi.get("title", "")):
             try:
                 port_site: dict = self.client.get(
                     url="https://port.hu/search/suggest-list",
-                    params={"q": gi["title"].replace(" ", "+")},
+                    params={"q": title.replace(" ", "+")},
                     timeout=30,
                 ).json()
                 for x in port_site:
@@ -601,7 +613,7 @@ class nCore(Uploader):
         )
         if info and (info_ := info.find("p") or info.find("span")):
             return_data["info"] = info_.text.strip()
-        if link and not return_data.get("description"):
+        if link and not return_data.get("info"):
             movie_id: str = link.split("-")[-1].removesuffix(".html")
             res = self.client.post(
                 url="https://www.mafab.hu/includes/jquery/movies_ajax.php",
@@ -613,9 +625,9 @@ class nCore(Uploader):
                     "x-requested-with": "XMLHttpRequest",
                 },
             )
-            soup2 = load_html(res.text)
+            soup2 = load_html(res.text or "")
             if soup2 and (info_ := soup2.find("p")):
-                return_data["description"] = info_.text.strip()
+                return_data["info"] = info_.text.strip()
         genre = soup.find("meta", itemprop="description")
         if genre and (
             genre_ := find(r'<meta content="(.*)" itemprop="description"/>', str(genre))
