@@ -76,11 +76,13 @@ jobs:
             --collect-all rich \
             --collect-all niquests \
             --collect-all urllib3_future \
+            --collect-all utls \
             --collect-all wassima \
             --collect-all qh3 \
             --collect-all pyrosimple \
             --collect-all torf \
             --add-data "pyproject.toml:." \
+            --add-data "config.example.toml:." \
             pptu/cli.py
 
       - name: Smoke test
