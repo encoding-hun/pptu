@@ -176,7 +176,7 @@ class HDBits(Uploader):
         )
         if "error=7" in str(r.url):
             print("2FA detected")
-            if args.auto:
+            if args and args.auto:
                 eprint("No TOTP secret specified in config")
                 return False
             r = self.session.post(
@@ -276,7 +276,11 @@ class HDBits(Uploader):
                     imdb = f"https://www.imdb.com/title/{imdb_result_first.get('id')}/"
             else:
                 wprint("Unable to extract title from filename.")
-            imdb = imdb or Prompt.ask("Enter IMDb URL")
+            if not imdb:
+                if self.auto:
+                    eprint("Unable to get IMDb URL")
+                    return False
+                imdb = Prompt.ask("Enter IMDb URL")
             tvdb = None
             season = None
             episode = None
@@ -298,7 +302,9 @@ class HDBits(Uploader):
             return False
         print(f"Detected codec as [bold cyan]{codec}[/]")
 
-        if re.search(r"\b(?:b[dr]-?rip|blu-?ray|hd-?dvd)\b", str(path), flags=re.I):
+        if re.search(r"\bremux\b", str(path), flags=re.I):
+            medium = "Remux"
+        elif re.search(r"\b(?:b[dr]-?rip|blu-?ray|hd-?dvd)\b", str(path), flags=re.I):
             medium = "Blu-ray/HD-DVD"
         elif re.search(r"\b[ph]dtv\b|\.ts$", str(path), flags=re.I):
             medium = "Capture"
@@ -306,8 +312,6 @@ class HDBits(Uploader):
             r"\bweb-?rip\b", str(path), flags=re.I
         ):  # TODO: Detect more encodes
             medium = "Encode"
-        elif re.search(r"\bremux\b", str(path), flags=re.I):
-            medium = "Remux"
         elif re.search(r"\bweb(?:-?dl)?\b", str(path), flags=re.I):
             medium = "WEB-DL"
         else:
@@ -323,11 +327,10 @@ class HDBits(Uploader):
                 tags.append(tag_id)
 
         gi = guessit(path.name)
-        if gi.get("episode_details") != "Special":
+        episode_title = gi.get("episode_title")
+        if gi.get("episode_details") != "Special" and isinstance(episode_title, str):
             # Strip episode title
-            name = name.replace(
-                gi.get("episode_title", "").replace(" ", "."), ""
-            ).replace("..", ".")
+            name = name.replace(episode_title.replace(" ", "."), "").replace("..", ".")
         # Strip streaming service
         name = re.sub(r"(\d+p)\.[a-z0-9]+\.(web)", r"\1.\2", name, flags=re.IGNORECASE)
         # Strip Atmos
@@ -339,21 +342,25 @@ class HDBits(Uploader):
         name = name.replace(".DUBBED", "")
         name = name.replace(".DUAL", "")
 
+        cols = self.config.get(self, "snapshot_columns", 2)
         thumbnail_row_width = min(900, self.config.get(self, "snapshot_row_width", 900))
         allowed_widths = [100, 150, 200, 250, 300, 350]
-        thumbnail_width = (
-            thumbnail_row_width / self.config.get(self, "snapshot_columns", 2)
-        ) - 5
-        thumbnail_width = max(x for x in allowed_widths if x <= thumbnail_width)
+        thumbnail_width = (thumbnail_row_width / cols) - 5
+        thumbnail_width = max(
+            (x for x in allowed_widths if x <= thumbnail_width),
+            default=allowed_widths[0],
+        )
 
         thumbnails_str = ""
         uploader = ImgUploader(self)
-        for i, url in enumerate(uploader.upload(snapshots, thumbnail_width, name)):
+        for i, url in enumerate(
+            uploader.upload(snapshots, thumbnail_width, name), start=1
+        ):
             thumbnails_str += url
-            if i % self.config.get(self, "snapshot_columns", 2) == 0:
-                thumbnails_str += " "
-            else:
+            if i % cols == 0:
                 thumbnails_str += "\n"
+            else:
+                thumbnails_str += " "
 
         description = "[center]"
         if note:
@@ -388,17 +395,18 @@ class HDBits(Uploader):
         *_: Any,
         **__: Any,
     ) -> bool:
-        res = self.session.post(
-            url="https://hdbits.org/upload/upload",
-            files={
-                "file": (
-                    torrent_path.name.replace("[HDB]", ""),
-                    torrent_path.open("rb"),
-                    "application/x-bittorrent",
-                ),
-            },
-            data=self.data,
-        ).text
+        with torrent_path.open("rb") as torrent_file:
+            res = self.session.post(
+                url="https://hdbits.org/upload/upload",
+                files={
+                    "file": (
+                        torrent_path.name.replace("[HDB]", ""),
+                        torrent_file,
+                        "application/x-bittorrent",
+                    ),
+                },
+                data=self.data,
+            ).text
 
         soup = load_html(res)
         if not (el := soup.select_one(".js-download")):
