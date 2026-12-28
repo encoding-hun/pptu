@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 import uuid
@@ -77,7 +78,7 @@ class AvistaZNetwork(Uploader, ABC):
 
     @property
     def domain(self) -> str:
-        return f"{self.name.lower()}.to"
+        return f"{self.cli.name.lower()}.to"
 
     @property
     def base_url(self) -> str:
@@ -218,6 +219,8 @@ class AvistaZNetwork(Uploader, ABC):
             self.cookie_jar.set_cookie(cookie)
         self.cookies_path.parent.mkdir(parents=True, exist_ok=True)
         self.cookie_jar.save(ignore_discard=True)
+        with contextlib.suppress(OSError):
+            self.cookies_path.chmod(0o600)
 
         if "/auth/twofa" in str(r.url):
             print("2FA detected")
@@ -227,7 +230,7 @@ class AvistaZNetwork(Uploader, ABC):
             if totp_secret:
                 tfa_code = TOTP(totp_secret).now()
             else:
-                if args.auto:
+                if args and args.auto:
                     eprint("No TOTP secret specified in config")
                     return False
                 tfa_code = Prompt.ask("Enter 2FA code")
@@ -365,21 +368,22 @@ class AvistaZNetwork(Uploader, ABC):
             print(data, highlight=True)
 
         url = f"{self.base_url}/upload/{'movie' if collection == 'movie' else 'tv'}"
-        r = self.session.post(
-            url=url,
-            data=data,
-            files={
-                "torrent_file": (
-                    torrent_path.name,
-                    torrent_path.open("rb"),
-                    "application/x-bittorrent",
-                ),
-            },
-            headers={
-                "Referer": url,
-            },
-            timeout=60,
-        )
+        with torrent_path.open("rb") as torrent_file:
+            r = self.session.post(
+                url=url,
+                data=data,
+                files={
+                    "torrent_file": (
+                        torrent_path.name,
+                        torrent_file,
+                        "application/x-bittorrent",
+                    ),
+                },
+                headers={
+                    "Referer": url,
+                },
+                timeout=60,
+            )
         self.upload_url = str(r.url)
         soup = load_html(str(r.text))
 
@@ -403,22 +407,23 @@ class AvistaZNetwork(Uploader, ABC):
             TimeRemainingColumn(elapsed_when_finished=True),
         ) as progress:
             for img in progress.track(snapshots, description="Uploading snapshots"):
-                img_r = self.session.post(
-                    url=f"{self.base_url}/ajax/image/upload",
-                    data={
-                        "_token": token,
-                        "qquuid": str(uuid.uuid4()),
-                        "qqfilename": img.name,
-                        "qqtotalfilesize": img.stat().st_size,
-                    },
-                    files={
-                        "qqfile": (img.name, img.open("rb"), "image/png"),
-                    },
-                    headers={
-                        "x-requested-with": "XMLHttpRequest",
-                    },
-                    timeout=60,
-                )
+                with img.open("rb") as img_file:
+                    img_r = self.session.post(
+                        url=f"{self.base_url}/ajax/image/upload",
+                        data={
+                            "_token": token,
+                            "qquuid": str(uuid.uuid4()),
+                            "qqfilename": img.name,
+                            "qqtotalfilesize": img.stat().st_size,
+                        },
+                        files={
+                            "qqfile": (img.name, img_file, "image/png"),
+                        },
+                        headers={
+                            "x-requested-with": "XMLHttpRequest",
+                        },
+                        timeout=60,
+                    )
                 img_r.raise_for_status()
                 res = img_r.json()
                 if res.get("error"):
@@ -429,14 +434,21 @@ class AvistaZNetwork(Uploader, ABC):
         release_name = path.stem if path.is_file() else path.name
 
         gi = guessit(release_name)
-        if gi.get("episode_details") != "Special":
+        episode_title = gi.get("episode_title")
+        if gi.get("episode_details") != "Special" and isinstance(episode_title, str):
             # Strip episode title
             release_name = release_name.replace(
-                gi.get("episode_title", "").replace(" ", "."), ""
+                episode_title.replace(" ", "."), ""
             ).replace("..", ".")
 
         if path.is_dir():
-            file = sorted([*path.glob("*.mkv"), *path.glob("*.mp4")])[0]
+            files = sorted(
+                [*path.glob("*.mkv"), *path.glob("*.mp4"), *path.glob("*.m2ts")]
+            )
+            if not files:
+                eprint("No video files found in directory!")
+                return False
+            file = files[0]
         else:
             file = path
         mediainfo_obj = MediaInfo.parse(file)
