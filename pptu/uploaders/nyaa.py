@@ -13,12 +13,14 @@ import orjson
 from langcodes import Language
 from pymediainfo import MediaInfo
 from rich import print as rprint
+from rich.markup import escape
 from rich.tree import Tree
 
 from pptu.uploaders import Uploader
 from pptu.utils.anilist import (
     process_anilist_info,
 )
+from pptu.utils.collections import as_list
 from pptu.utils.image import ImgUploader
 from pptu.utils.log import eprint, print
 from pptu.utils.mal import process_mal_info
@@ -90,7 +92,7 @@ class Nyaa(Uploader):
             "-d",
             "--database",
             type=cloup.Choice(["anilist", "myanimelist", "mal"]),
-            default="anilist",
+            default=None,
             help="Select database to fetch anime title (anilist or myanimelist).",
         ),
         cloup.option(
@@ -232,7 +234,7 @@ class Nyaa(Uploader):
         self.complete: bool = args.complete
         self.remake: bool = args.remake
 
-        self.edit_code: str | None = args.edit_code
+        self.edit_code: str | None = args.edit_code or self.config.get(self, "edit_code")
         self.info: str | None = args.info or (
             None if self.anonymous else self.config.get(self, "info")
         )
@@ -359,7 +361,6 @@ class Nyaa(Uploader):
             plus_title = None
             if self.database in {"myanimelist", "mal"}:
                 plus_title, db_info_url = process_mal_info(self.link, path.name)
-                print(plus_title)
                 if not plus_title and not db_info_url:
                     plus_title, db_info_url = process_anilist_info(self.link, path.name)
             else:
@@ -379,7 +380,7 @@ class Nyaa(Uploader):
         multi_sub = self.multi_subs
 
         if self.auto:
-            if path.is_dir() and not find(r"(?:S\d+)?E\d+(?:\.)?", path.stem):
+            if path.is_dir() and not find(r"(?:S\d+)?E\d+(?:\.)?", path.name):
                 self.batch = True
             dual_audio = dual_audio or (audio_langs_count == 2)
             multi_audio = multi_audio or (audio_langs_count > 2)
@@ -535,40 +536,54 @@ class Nyaa(Uploader):
                 timeout=120,
             )
 
-            if res.status_code == 200:
+            try:
                 result = res.json()
-                if errors := result.get("errors"):
-                    self._handle_upload_errors(errors)
-                    return False
+            except ValueError:
+                result = {}
+            if not isinstance(result, dict):
+                result = {}
 
-                site_url: Any = result.get("url")
-                download_url = f"https://nyaa.si/download/{result.get('id')}.torrent"
-                print("Upload succeeded!")
-                print(f"Link: {site_url}", True)
-
-                if self.telegram:
-                    self._send_telegram_notification(
-                        self.display_name, site_url, download_url
-                    )
-
-                return True
-            else:
-                eprint(f"Upload failed: HTTP {res.status_code}\n{res.text}")
+            if errors := result.get("errors"):
+                self._handle_upload_errors(errors)
                 return False
 
+            if res.status_code != 200:
+                body = " ".join((res.text or "").split())[:300] or "<empty body>"
+                eprint(f"Upload failed: HTTP {res.status_code}: {escape(body)}")
+                return False
+
+            site_url: Any = result.get("url")
+            download_url = f"https://nyaa.si/download/{result.get('id')}.torrent"
+            print("Upload succeeded!")
+            print(f"Link: {site_url}", True)
+
+            if self.telegram:
+                self._send_telegram_notification(
+                    self.display_name, site_url, download_url
+                )
+
+            return True
+
         except Exception as e:
-            eprint(f"Upload request failed: {e}")
+            eprint(f"Upload request failed: {escape(str(e))}")
             return False
 
     @staticmethod
     def _handle_upload_errors(errors: dict[str, Any] | str | list[str]) -> None:
-        if isinstance(errors, str):
-            eprint(f"Failed to upload: {errors}", fatal=False)
-        elif isinstance(errors, list):
-            eprint(f"Failed to upload: {errors[0]}", fatal=False)
+        if isinstance(errors, dict):
+            messages = [
+                (field, msg)
+                for field, msgs in errors.items()
+                for msg in (msgs if isinstance(msgs, list) else [msgs])
+            ]
         else:
-            info = next(iter(errors))
-            eprint(f"Failed to upload with {info} error: {errors[info][0]}", fatal=False)
+            messages = [(None, msg) for msg in as_list(errors)]
+
+        for field, msg in messages:
+            prefix = f"{field}: " if field else ""
+            eprint(f"Failed to upload: {escape(f'{prefix}{msg}')}", fatal=False)
+            if dupe := re.search(r"already exists \(#(\d+)\)", str(msg)):
+                print(f"Existing torrent: https://nyaa.si/view/{dupe.group(1)}", True)
 
     def _format_display_name(self, name: str, name_plus: list[str]) -> str:
         name_nyaa = name.replace(".", " ")
@@ -640,7 +655,7 @@ def _process_video_track(track: Any) -> str:
 
     codec = ""
     if track.internet_media_type:
-        codec = track.internet_media_type.split("/")[1].upper().replace("H264", "H264")
+        codec = track.internet_media_type.split("/", 1)[-1].upper()
     elif track.format:
         codec = str(track.format).replace(" ", "")
 
