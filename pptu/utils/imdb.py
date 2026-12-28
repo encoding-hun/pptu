@@ -1,4 +1,3 @@
-import json
 from secrets import SystemRandom
 from typing import Any
 
@@ -47,8 +46,8 @@ def imdb_search(query: str) -> list[dict[str, Any]]:
 
     try:
         data = res.json()
-    except json.JSONDecodeError:
-        raise ValueError("Failed to decode JSON response from IMDb API") from res
+    except ValueError as e:
+        raise ValueError("Failed to decode JSON response from IMDb API") from e
 
     return [
         x
@@ -109,7 +108,7 @@ def imdb_data(title_id: str) -> dict[str, Any]:
 
     try:
         data = res.json()
-    except json.JSONDecodeError:
-        raise ValueError("Failed to decode JSON response from IMDb API") from res
+    except ValueError as e:
+        raise ValueError("Failed to decode JSON response from IMDb API") from e
 
     return data.get("data", {}).get("title", {})

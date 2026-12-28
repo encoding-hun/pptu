@@ -2,9 +2,11 @@ import time
 from functools import lru_cache
 from typing import Any
 
+import niquests
 from pymal.anime import Anime
 from pymal.searches.search_animes_provider import SearchAnimesProvider
 from rich import get_console
+from rich.markup import escape
 
 from pptu.utils import similar
 from pptu.utils.anilist import extract_name_from_filename, get_anilist_data, unavailable
@@ -34,8 +36,18 @@ def get_mal_data(
                     "url": f"https://myanimelist.net/anime/{anime.id}",
                 }
         except Exception as e:
-            unavailable.add("mal")
-            wprint(f"MAL unavailable, skipping it from now on: {e}")
+            if isinstance(
+                e,
+                (
+                    niquests.exceptions.ConnectionError,
+                    niquests.exceptions.Timeout,
+                    OSError,
+                ),
+            ):
+                unavailable.add("mal")
+                wprint(f"MAL unavailable, skipping it from now on: {escape(str(e))}")
+            else:
+                wprint(f"Failed to fetch MAL data: {escape(str(e))}")
             return None
 
     if search_name:
@@ -82,8 +94,18 @@ def get_mal_data(
                         "url": f"https://myanimelist.net/anime/{best.id}",
                     }
         except Exception as e:
-            unavailable.add("mal")
-            wprint(f"MAL unavailable, skipping it from now on: {e}")
+            if isinstance(
+                e,
+                (
+                    niquests.exceptions.ConnectionError,
+                    niquests.exceptions.Timeout,
+                    OSError,
+                ),
+            ):
+                unavailable.add("mal")
+                wprint(f"MAL unavailable, skipping it from now on: {escape(str(e))}")
+            else:
+                wprint(f"Failed to fetch MAL data: {escape(str(e))}")
 
     return None
 

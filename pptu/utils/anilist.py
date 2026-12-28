@@ -16,15 +16,11 @@ unavailable: set[str] = set()
 
 
 def extract_name_from_filename(file_name: str) -> tuple[str, bool]:
-    is_movie = False
-
     gi = guessit(file_name)
     is_movie = gi.get("type") == "movie"
-    if name := gi.get("title"):
-        name = name.replace(".", " ")[:100]
-    name = re.sub(r"[\.|\-]S\d+.*", "", file_name)
+    name = re.sub(r"[.-]S\d+.*", "", file_name)
     if name == file_name:
-        name = re.sub(r"[\.|\-]\d{4}\..*", "", file_name)
+        name = re.sub(r"[.-]\d{4}\..*", "", file_name)
         if name != file_name:
             is_movie = True
     name = name.replace(".", " ")[:100]

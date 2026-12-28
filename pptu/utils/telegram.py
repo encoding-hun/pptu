@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from rich.markup import escape
+
 from pptu.utils import proxy
 from pptu.utils.log import wprint
 
@@ -35,7 +37,7 @@ def send_telegram_message(
         with proxy.session(retries=5) as client:
             res = client.post(
                 url=f"https://api.telegram.org/bot{tg_token}/sendMessage",
-                params={
+                data={
                     "text": message,
                     "chat_id": str(tg_id),
                     "parse_mode": parse_mode,
@@ -46,5 +48,6 @@ def send_telegram_message(
             res.raise_for_status()
             return True
     except Exception as e:
-        wprint(f"Failed to send Telegram notification: {e}")
+        err = str(e).replace(str(tg_token), "<redacted>")
+        wprint(f"Failed to send Telegram notification: {escape(err)}")
         return False

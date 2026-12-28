@@ -10,6 +10,7 @@ import niquests
 import oxipng
 from PIL import Image
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -150,7 +151,7 @@ class ImgUploader:
                     if url:
                         results.append(url)
                 except Exception as e:
-                    wprint(f"Failed to upload {snap.name} to kek.sh: {e}")
+                    wprint(f"Failed to upload {snap.name} to kek.sh: {escape(str(e))}")
 
         return results
 
@@ -174,7 +175,7 @@ class ImgUploader:
                     if url:
                         results.append(url)
                 except Exception as e:
-                    wprint(f"Failed to upload {snap.name} to ptpimg: {e}")
+                    wprint(f"Failed to upload {snap.name} to ptpimg: {escape(str(e))}")
 
         return results
 
@@ -192,7 +193,7 @@ class ImgUploader:
             return self.hdbimg(files, thumbnail_width or 220, name or "")
         else:
             if not self.uploader:
-                wprint("Img uploader missing for from config!")
+                wprint("Img uploader missing from config!")
             else:
                 wprint("Set Img uploader doesn't exist!")
 
@@ -223,7 +224,7 @@ def generate_thumbnails(
             if not thumb.exists():
                 with Image.open(snap) as img:
                     img.convert("RGB").resize(
-                        (width, round(img.height / (img.width / width))),
+                        (width, max(1, round(img.height / (img.width / width)))),
                         Image.Resampling.LANCZOS,
                     ).save(thumb, quality=92)
                 if file_type == "png":

@@ -1151,7 +1151,7 @@ class CFSession(niquests.Session):
         self.mount("http://", self._adapter)
         self.headers.update({"User-Agent": initial_ua})
 
-    def request(self, method: Any, url: str, **kwargs: Any) -> niquests.Response:  # type: ignore[override]  # ty: ignore[invalid-method-override]
+    def request(self, method: Any, url: str, **kwargs: Any) -> niquests.Response:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         stream_positions = _get_stream_positions(kwargs)
         transient_retries = 0
         challenge_solves = 0
@@ -1332,6 +1332,7 @@ class CFSession(niquests.Session):
         with contextlib.suppress(OSError):
             Path(filename).parent.mkdir(parents=True, exist_ok=True)
             self._cookie_jar.save(ignore_discard=True, ignore_expires=True)
+            Path(filename).chmod(0o600)
 
     def _ua_path(self) -> Path | None:
         """Sidecar file next to the cookie jar holding the last solved UA."""
